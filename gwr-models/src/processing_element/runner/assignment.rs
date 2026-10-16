@@ -96,7 +96,7 @@ impl AssignmentExecution<'_> {
         let assignment = self.assignment.primary_result();
         let reservation = self.reserve_compute_batch(&batch).await?;
         let ticks = reservation.ticks();
-        runner.clock.wait_phase(END).await;
+        runner.clock.wait_phase(END)?.await;
         runner
             .clock
             .tick_now()
@@ -132,7 +132,7 @@ impl AssignmentExecution<'_> {
     ) -> Result<ComputeReservation, SimError> {
         let runner = self.runner;
         let assignment = self.assignment.primary_result();
-        runner.clock.wait_phase(END).await;
+        runner.clock.wait_phase(END)?.await;
         let waiting = ActivityLanes::begin_in_group(
             &runner.activity_lanes.compute_wait,
             &format!("{} {assignment} compute wait", self.task.id()),
