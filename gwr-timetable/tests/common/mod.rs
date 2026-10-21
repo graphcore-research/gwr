@@ -77,7 +77,7 @@ fn fixture(platform_source: &str) -> (Engine, Clock, Rc<Platform>, Rc<TestTracke
     let tracker = Rc::new(TestTracker::new(1000, Level::Trace));
     let tracking: Tracker = tracker.clone();
     let mut engine = Engine::new(&tracking);
-    let clock = engine.default_clock();
-    let platform = Rc::new(Platform::from_string(&engine, &clock, platform_source).unwrap());
+    let platform = Rc::new(Platform::from_string(&mut engine, platform_source).unwrap());
+    let clock = platform.default_clock().clone();
     (engine, clock, platform, tracker)
 }

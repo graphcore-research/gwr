@@ -14,6 +14,11 @@ fn declared_unary_operation_reports_operation_counts_and_memory_traffic() {
     let platform_yaml = r"
 operation_classes:
   trig: { operations: [sin, cos, tan], arity: 1 }
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - { name: mm, devices: [mem] }
 address_spaces:

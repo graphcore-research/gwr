@@ -63,8 +63,7 @@ impl GeneratorFixture {
 
     fn run_to_completion(&self, file: TimetableFile) -> Rc<Platform> {
         let mut engine = start_test(file!());
-        let clock = engine.default_clock();
-        let platform = Rc::new(Platform::from_file(&engine, &clock, &self.platform_path).unwrap());
+        let platform = Rc::new(Platform::from_file(&mut engine, &self.platform_path).unwrap());
         let timetable =
             Rc::new(Timetable::new(engine.top(), file.into_graph().unwrap(), &platform).unwrap());
         let dispatcher: Rc<dyn Dispatch> = timetable.clone();
@@ -335,6 +334,11 @@ fn platform_with_sram(bytes: usize) -> String {
 fn matrix_capacity_platform(first_capacity: usize, second_capacity: usize) -> String {
     format!(
         r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: default
     devices: [hbm0]
@@ -408,6 +412,11 @@ fn generate_square_gemm(fixture: &GeneratorFixture, compute_nodes: usize) -> Tim
 }
 
 const PLATFORM_YAML: &str = "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: default
     devices:
@@ -448,6 +457,11 @@ connections:
 ";
 
 const HETEROGENEOUS_PLATFORM_YAML: &str = "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: default
     devices: [hbm0]
@@ -491,6 +505,11 @@ connections:
 ";
 
 const FP16_ADD_PLATFORM_YAML: &str = "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps: [{ name: default, devices: [hbm0] }]
 address_spaces:
   - name: default
@@ -530,6 +549,11 @@ fn tensor_config<'a>(timetable_file: &'a TimetableFile, id: &str) -> &'a TensorC
 }
 
 const BF16_MATRIX_PLATFORM: &str = "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps: [{ name: mm, devices: [mem] }]
 address_spaces:
   - { name: mm, memory_map: mm, access_bytes: 32 }

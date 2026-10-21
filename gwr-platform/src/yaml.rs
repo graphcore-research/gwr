@@ -16,8 +16,10 @@ use crate::types::{
     AddressRegionSection, CacheConfigSection, PlatformConfig, ProcessingElementConfigSection,
 };
 
+/// Validate the clock domains and serialize a platform configuration as YAML.
 pub fn platform_to_yaml_str(platform: &PlatformConfig) -> Result<String, Box<dyn Error>> {
-    let mut out = String::new();
+    platform.resolve_clocks()?;
+    let mut out = emit_clocks(platform)?;
 
     emit_optional_section(&mut out, emit_operation_classes(platform)?);
     emit_optional_section(&mut out, emit_memory_maps(platform)?);
@@ -30,6 +32,52 @@ pub fn platform_to_yaml_str(platform: &PlatformConfig) -> Result<String, Box<dyn
     emit_optional_section(&mut out, emit_coherency_managers(platform)?);
 
     Ok(out)
+}
+
+/// Quote clock names so YAML syntax and line separators preserve the string.
+fn quoted_clock_name(name: &str) -> Result<String, fmt::Error> {
+    let mut out = String::from("\"");
+    for character in name.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                write!(out, "\\u{:04x}", u32::from(c))?;
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(out)
+}
+
+fn emit_clocks(platform: &PlatformConfig) -> Result<String, fmt::Error> {
+    let mut out = start_section("clocks")?;
+    for clock in &platform.clocks {
+        emit_line(
+            &mut out,
+            format_args!("- name: {}", quoted_clock_name(&clock.name)?),
+            1,
+        )?;
+        emit_kv(&mut out, "frequency_mhz", clock.frequency_mhz, 2)?;
+    }
+    emit_kv(
+        &mut out,
+        "default_clock",
+        quoted_clock_name(&platform.default_clock)?,
+        0,
+    )?;
+    Ok(out)
+}
+
+fn emit_clock_assignment(out: &mut String, clock: Option<&str>) -> Result<(), fmt::Error> {
+    if let Some(clock) = clock {
+        emit_kv(out, "clock", quoted_clock_name(clock)?, 2)?;
+    }
+    Ok(())
 }
 
 fn emit_operation_classes(platform: &PlatformConfig) -> Result<Option<String>, Box<dyn Error>> {
@@ -47,7 +95,7 @@ fn emit_operation_classes(platform: &PlatformConfig) -> Result<Option<String>, B
 
 fn emit_memory_maps(platform: &PlatformConfig) -> Result<Option<String>, Box<dyn Error>> {
     if platform.memory_maps.is_empty() {
-        return Ok(None);
+        return Ok(Some(String::from("memory_maps: []\n")));
     }
 
     let mut out = start_section("memory_maps")?;
@@ -123,6 +171,7 @@ fn emit_processing_elements(
         let anchor = format!("pe_config_{config_idx}");
 
         emit_line(&mut out, format_args!("- name: {}", pe.name), 1)?;
+        emit_clock_assignment(&mut out, pe.clock.as_deref())?;
         emit_line(
             &mut out,
             format_args!("address_space: {}", pe.address_space),
@@ -179,6 +228,7 @@ fn emit_fabrics(platform: &PlatformConfig) -> Result<Option<String>, Box<dyn Err
 
     for fabric in fabrics {
         emit_line(&mut out, format_args!("- name: {}", fabric.name), 1)?;
+        emit_clock_assignment(&mut out, fabric.clock.as_deref())?;
         emit_line(
             &mut out,
             format_args!("kind: {}", serializable_to_str(&fabric.kind)?),
@@ -260,6 +310,7 @@ fn emit_caches(platform: &PlatformConfig) -> Result<Option<String>, Box<dyn Erro
         let config = &cache.config;
 
         emit_line(&mut out, format_args!("- name: {}", cache.name), 1)?;
+        emit_clock_assignment(&mut out, cache.clock.as_deref())?;
         if let Some(names) = &cache.coherency_managers {
             emit_line(&mut out, "coherency_managers:", 2)?;
             for name in names {
@@ -308,6 +359,7 @@ fn emit_memories(platform: &PlatformConfig) -> Result<Option<String>, Box<dyn Er
 
     for memory in memories {
         emit_line(&mut out, format_args!("- name: {}", memory.name), 1)?;
+        emit_clock_assignment(&mut out, memory.clock.as_deref())?;
         emit_line(
             &mut out,
             format_args!("kind: {}", serializable_to_str(&memory.kind)?),
@@ -344,6 +396,7 @@ fn emit_coherency_managers(platform: &PlatformConfig) -> Result<Option<String>, 
     let mut out = start_section("coherency_managers")?;
     for manager in managers {
         emit_line(&mut out, format_args!("- name: {}", manager.name), 1)?;
+        emit_clock_assignment(&mut out, manager.clock.as_deref())?;
         emit_kv(&mut out, "memory_map", &manager.memory_map, 2)?;
         if manager.config.line_size_bytes.is_some() || manager.config.operations_per_tick.is_some()
         {
@@ -472,7 +525,7 @@ mod tests {
 
     use super::platform_to_yaml_str;
     use crate::types::{
-        AddressRegionSection, AddressSpaceSection, CacheConfigSection, CacheSection,
+        AddressRegionSection, AddressSpaceSection, CacheConfigSection, CacheSection, ClockSection,
         ConnectSection, FabricConfigSection, FabricKind, FabricSection, MemoryConfigSection,
         MemoryKind, MemoryMapSection, MemorySection, PlatformConfig,
         ProcessingElementConfigSection, ProcessingElementSection,
@@ -481,6 +534,8 @@ mod tests {
     #[test]
     fn emitted_null_endpoint_is_a_yaml_string_and_round_trips() {
         let platform = PlatformConfig {
+            clocks: test_clocks(),
+            default_clock: "default".to_string(),
             operation_classes: BTreeMap::new(),
             coherency_managers: None,
             memory_maps: vec![test_memory_map()],
@@ -544,6 +599,8 @@ mod tests {
             ),
         ] {
             let platform = PlatformConfig {
+                clocks: test_clocks(),
+                default_clock: "default".to_string(),
                 operation_classes: BTreeMap::new(),
                 coherency_managers: None,
                 memory_maps: vec![MemoryMapSection {
@@ -590,6 +647,8 @@ mod tests {
             compute: Some(vector_compute_config(32.0, 8.0, 16.0)),
         };
         let platform = PlatformConfig {
+            clocks: test_clocks(),
+            default_clock: "default".to_string(),
             coherency_managers: None,
             operation_classes: BTreeMap::new(),
             memory_maps: vec![test_memory_map()],
@@ -600,16 +659,19 @@ mod tests {
             defaults: None,
             processing_elements: Some(vec![
                 ProcessingElementSection {
+                    clock: None,
                     name: "pe0".to_string(),
                     address_space: "shared_space".to_string(),
                     config: shared_config.clone(),
                 },
                 ProcessingElementSection {
+                    clock: None,
                     name: "pe1".to_string(),
                     address_space: "unique_space".to_string(),
                     config: unique_config.clone(),
                 },
                 ProcessingElementSection {
+                    clock: None,
                     name: "pe2".to_string(),
                     address_space: "shared_space".to_string(),
                     config: shared_config.clone(),
@@ -672,23 +734,28 @@ mod tests {
             delay_ticks: None,
         };
         let platform = PlatformConfig {
+            clocks: test_clocks(),
+            default_clock: "default".to_string(),
             coherency_managers: None,
             operation_classes: BTreeMap::new(),
             memory_maps: vec![test_memory_map()],
             address_spaces: vec![test_address_space("address_space", None)],
             defaults: None,
             processing_elements: Some(vec![ProcessingElementSection {
+                clock: None,
                 name: "pe0".to_string(),
                 address_space: "address_space".to_string(),
                 config: empty_pe_config.clone(),
             }]),
             caches: Some(vec![
                 CacheSection {
+                    clock: None,
                     coherency_managers: None,
                     name: "l1a".to_string(),
                     config: empty_cache_config.clone(),
                 },
                 CacheSection {
+                    clock: None,
                     coherency_managers: None,
                     name: "l1b".to_string(),
                     config: empty_cache_config.clone(),
@@ -743,6 +810,8 @@ mod tests {
             delay_ticks: Some(9),
         };
         let platform = PlatformConfig {
+            clocks: test_clocks(),
+            default_clock: "default".to_string(),
             coherency_managers: None,
             operation_classes: BTreeMap::new(),
             memory_maps: vec![test_memory_map()],
@@ -751,6 +820,7 @@ mod tests {
             processing_elements: None,
             caches: None,
             fabrics: Some(vec![FabricSection {
+                clock: None,
                 name: "fabric0".to_string(),
                 kind: FabricKind::Functional,
                 columns: 2,
@@ -758,6 +828,7 @@ mod tests {
                 config: fabric_config.clone(),
             }]),
             memories: Some(vec![MemorySection {
+                clock: None,
                 name: "hbm0".to_string(),
                 kind: MemoryKind::HBM,
                 base_address: 0x1000,
@@ -797,6 +868,8 @@ mod tests {
             ..only_port_selection.clone()
         };
         let platform = PlatformConfig {
+            clocks: test_clocks(),
+            default_clock: "default".to_string(),
             coherency_managers: None,
             operation_classes: BTreeMap::new(),
             memory_maps: vec![test_memory_map()],
@@ -806,6 +879,7 @@ mod tests {
             caches: None,
             fabrics: Some(vec![
                 FabricSection {
+                    clock: None,
                     name: "fabric0".to_string(),
                     kind: FabricKind::Functional,
                     columns: 2,
@@ -813,6 +887,7 @@ mod tests {
                     config: only_port_selection.clone(),
                 },
                 FabricSection {
+                    clock: None,
                     name: "fabric1".to_string(),
                     kind: FabricKind::Functional,
                     columns: 4,
@@ -838,6 +913,13 @@ mod tests {
         let fabrics = round_trip.fabrics.expect("fabrics should be present");
         assert_eq!(fabrics[0].config, only_port_selection);
         assert_eq!(fabrics[1].config, mixed_config);
+    }
+
+    fn test_clocks() -> Vec<ClockSection> {
+        vec![ClockSection {
+            name: "default".to_string(),
+            frequency_mhz: 1000.0,
+        }]
     }
 
     fn test_memory_map() -> MemoryMapSection {

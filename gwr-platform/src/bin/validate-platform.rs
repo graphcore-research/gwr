@@ -30,8 +30,7 @@ fn main() -> AppResult<()> {
     let platform_path = args.platform.unwrap();
 
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
-    let platform = Platform::from_file(&engine, &clock, &platform_path)?;
+    let platform = Platform::from_file(&mut engine, &platform_path)?;
 
     println!(
         "Validated '{}' with {} PEs, {} caches, {} memories, and {} fabrics.",

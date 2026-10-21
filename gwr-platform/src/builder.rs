@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use gwr_engine::engine::Engine;
 use gwr_engine::sim_error;
+use gwr_engine::time::clock::Clock;
 use gwr_engine::types::{DeviceId, SimError};
 use gwr_models::cache::CacheConfig;
 use gwr_models::fabric::node::FabricRoutingAlgorithm;
@@ -17,8 +19,25 @@ use crate::DeviceIds;
 use crate::types::{
     AddressRegionSection, AddressSpaceSection, CacheConfigSection, CacheSection,
     FabricConfigSection, FabricKind, FabricSection, MemoryConfigSection, MemorySection,
-    ProcessingElementConfigSection, ProcessingElementSection,
+    PlatformConfig, ProcessingElementConfigSection, ProcessingElementSection,
 };
+
+/// Create the named clock domains declared by a platform configuration.
+///
+/// # Errors
+/// Returns an error if a clock definition or reference is invalid.
+pub fn build_clocks(
+    engine: &mut Engine,
+    config: &PlatformConfig,
+) -> Result<HashMap<String, Clock>, SimError> {
+    let clocks = config.resolve_clocks()?;
+    Ok(config
+        .clocks
+        .iter()
+        .zip(clocks.frequencies)
+        .map(|(clock, frequency)| (clock.name.clone(), engine.clock_mhz(frequency)))
+        .collect())
+}
 
 pub fn build_address_space(
     cfg: &AddressSpaceSection,
@@ -379,6 +398,9 @@ mod tests {
             r"
 operation_classes:
   add: { operations: [add], arity: 2 }
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - { name: mm0, devices: [hbm0] }
 address_spaces:
@@ -410,6 +432,9 @@ memories:
     fn derives_fabric_port_maps_from_direct_connections() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices:
@@ -461,6 +486,9 @@ connections:
     fn derives_fabric_port_maps_through_cache() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices:
@@ -518,6 +546,9 @@ connections:
     fn derives_multiple_candidate_ports_for_same_device() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices:
@@ -564,6 +595,9 @@ connections:
     fn derives_fabric_port_maps_through_single_fabric_link() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices: []
@@ -622,6 +656,9 @@ connections:
     fn derives_fabric_port_maps_through_two_fabric_links() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices: []
@@ -683,6 +720,9 @@ connections:
     fn derives_only_shortest_fabric_port_maps_through_cycle() {
         let cfg: PlatformConfig = from_str(
             "
+clocks:
+  - {name: default, frequency_mhz: 1000}
+default_clock: default
 memory_maps:
   - name: mm0
     devices: []

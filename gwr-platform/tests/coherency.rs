@@ -10,6 +10,11 @@ fn create_coherent_platform_config(
 ) -> PlatformConfig {
     yaml_serde::from_str(&format!(
         r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 operation_classes:
   add: {{ operations: [add], arity: 2 }}
 
@@ -173,6 +178,7 @@ fn upstream_pe_address_space_must_be_covered_by_selected_managers() {
             address_regions: None,
         });
     cfg.processing_elements = Some(vec![gwr_platform::types::ProcessingElementSection {
+        clock: None,
         name: "pe".into(),
         address_space: "pe_space".into(),
         config: yaml_serde::from_str(

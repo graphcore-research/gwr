@@ -89,6 +89,11 @@ fn assert_tile_activities_share_a_group(events: &[String]) {
 }
 
 const PLATFORM_YAML: &str = "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: pe_memory_map
     devices:

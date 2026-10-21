@@ -54,10 +54,8 @@ impl Dispatch for OneTask {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
     let platform = Platform::from_file(
-        &engine,
-        &clock,
+        &mut engine,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/compute_region_platform.yaml"),
     )?;
     let spec: ProgramSpec = yaml_serde::from_str(

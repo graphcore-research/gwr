@@ -7,6 +7,11 @@ use yaml_serde::from_str;
 #[test]
 fn platform_round_trips_and_validates_referenced_class() {
     let yaml = r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 operation_classes:
   trig: { operations: [sin, cos, tan], arity: 1 }
 memory_maps:
