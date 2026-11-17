@@ -484,4 +484,3 @@ transferred port will fail.
 [`run()`]: #implement-custom-functionality
 [`ports`]: #ports
 [platforms]: ../gwr-platform/README.md#gwr-platform
-[made accessible via defined methods]: #ports
