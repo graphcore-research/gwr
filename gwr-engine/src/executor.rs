@@ -7,9 +7,8 @@
 //! has not already completed. Several queued handles can refer to the same
 //! task, so a pending future may be polled more than once in a step.
 //!
-//! Each drained handle is dropped after use. A pending task stays alive only
-//! while another strong reference exists, such as a queued handle or a saved
-//! waker. There is no separate collection retaining all pending tasks.
+//! Each drained handle is dropped after use. The task registry retains each
+//! spawned task until its future completes or the executor shuts down.
 //!
 //! The borrowed/owned distinction applies to wakers; both refer to the same
 //! heap-allocated task. There are two raw-waker representations:
@@ -24,8 +23,8 @@
 //!   owner through `Rc::into_raw`. The result uses `VTABLE`, points directly to
 //!   the task, and owns one strong reference. It can outlive the poll. Further
 //!   clones each acquire another reference; dropping an owned waker releases
-//!   its reference. Consuming it with `wake()` queues a task reference and
-//!   releases the reference owned by that waker.
+//!   its reference. Consuming it with `wake()` transfers its reference to the
+//!   run queue, or releases it if the executor has shut down.
 //!
 //! The lifetimes enforce the borrowed context's scope, but choosing the correct
 //! data pointer and vtable is an unsafe-code invariant: only owned-waker
@@ -37,10 +36,10 @@
 //! drop, which safe use of `WakerRef` prevents. Those callbacks panic if
 //! called.
 //!
-//! Completion removes the future from the task, so a later queued wake cannot
-//! poll it again. The task is destroyed when its last strong reference is
-//! released. These task references are separate from `Rc<ExecutorState>`, which
-//! keeps the shared executor state alive.
+//! Completion removes the task from the registry and clears its future, so a
+//! later queued wake cannot poll it again. The task is destroyed when its last
+//! strong reference is released. These task references are separate from
+//! `Rc<ExecutorState>`, which keeps the shared executor state alive.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -58,6 +57,7 @@ use gwr_track::entity::Entity;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use slab::Slab;
 
 use crate::time::clock::Clock;
 use crate::time::simtime::SimTime;
@@ -105,20 +105,24 @@ unsafe fn wake_borrowed_task_by_ref(data: *const ()) {
     // waker_for_task. The queue gets a new reference, leaving that handle
     // intact.
     let task = unsafe { &*data.cast::<Rc<Task>>() };
-    task.executor_state
-        .new_tasks
-        .borrow_mut()
-        .push(task.clone());
+    if !task.executor_state.shutdown.get() {
+        task.executor_state
+            .new_tasks
+            .borrow_mut()
+            .push(task.clone());
+    }
 }
 
 unsafe fn wake_task_by_ref(data: *const ()) {
     // SAFETY: VTABLE points to an owned reference from Rc::into_raw.
     // ManuallyDrop preserves the source waker's ownership of that reference.
     let task = mem::ManuallyDrop::new(unsafe { Rc::from_raw(data.cast::<Task>()) });
-    task.executor_state
-        .new_tasks
-        .borrow_mut()
-        .push(Rc::clone(&task));
+    if !task.executor_state.shutdown.get() {
+        task.executor_state
+            .new_tasks
+            .borrow_mut()
+            .push(Rc::clone(&task));
+    }
 }
 
 unsafe fn clone_raw_waker(data: *const ()) -> RawWaker {
@@ -134,41 +138,39 @@ unsafe fn clone_raw_waker(data: *const ()) -> RawWaker {
 
 unsafe fn wake_task(data: *const ()) {
     // SAFETY: VTABLE supplies an owned task reference created by Rc::into_raw.
-    // Reconstruct it so the consumed waker's reference is released on return
-    // or unwind. The queue receives a separate cloned reference.
-    unsafe {
-        let rc_task = Rc::from_raw(data as *const Task);
-        let cloned = rc_task.clone();
-        rc_task.executor_state.new_tasks.borrow_mut().push(cloned);
+    let task = unsafe { Rc::from_raw(data.cast::<Task>()) };
+    if !task.executor_state.shutdown.get() {
+        // Keep the original task alive until the queue borrow ends.
+        task.executor_state
+            .new_tasks
+            .borrow_mut()
+            .push(Rc::clone(&task));
     }
 }
 
 struct Task {
     future: RefCell<Option<Pin<Box<dyn Future<Output = SimResult>>>>>,
     executor_state: Rc<ExecutorState>,
+    registry_slot: usize,
 }
 
 impl Task {
     pub fn new(
         future: impl Future<Output = SimResult> + 'static,
         executor_state: Rc<ExecutorState>,
+        registry_slot: usize,
     ) -> Task {
         Task {
             future: RefCell::new(Some(Box::pin(future))),
             executor_state,
+            registry_slot,
         }
     }
 
     fn poll(&self, context: &mut Context) -> Option<Poll<SimResult>> {
         let mut future_slot = self.future.borrow_mut();
         let future = future_slot.as_mut()?;
-
-        let poll_result = future.as_mut().poll(context);
-        if poll_result.is_ready() {
-            future_slot.take();
-        }
-
-        Some(poll_result)
+        Some(future.as_mut().poll(context))
     }
 }
 
@@ -191,21 +193,30 @@ pub struct ExecutorSnapshot {
 }
 
 struct ExecutorState {
-    new_tasks: RefCell<Vec<Rc<Task>>>,
+    shutdown: Cell<bool>,
     time: RefCell<SimTime>,
     randomize_task_order: Cell<bool>,
     task_order_rng: RefCell<StdRng>,
     stats: Cell<ExecutorStats>,
+
+    /// Tasks to be polled by the next executor step.
+    new_tasks: RefCell<Vec<Rc<Task>>>,
+
+    /// Owns unfinished tasks, including those with no queued wake or saved
+    /// waker.
+    task_registry: RefCell<Slab<Rc<Task>>>,
 }
 
 impl ExecutorState {
     pub fn new(top: &Rc<Entity>) -> Self {
         Self {
-            new_tasks: RefCell::new(Vec::new()),
+            shutdown: Cell::new(false),
             time: RefCell::new(SimTime::new(top)),
             randomize_task_order: Cell::new(false),
             task_order_rng: RefCell::new(StdRng::seed_from_u64(rand::random())),
             stats: Cell::new(ExecutorStats::default()),
+            new_tasks: RefCell::new(Vec::new()),
+            task_registry: RefCell::new(Slab::new()),
         }
     }
 }
@@ -224,6 +235,22 @@ pub struct Executor {
 }
 
 impl Executor {
+    pub(crate) fn shutdown(&self) {
+        self.state.shutdown.set(true);
+
+        // Detach the queue and registry to break the cycles with ExecutorState.
+        // Clear each pending future to break cycles through saved wakers, such
+        // as Task -> Future -> Clock -> Waker -> Task.
+        let queued = self.state.new_tasks.take();
+        let tasks = self.state.task_registry.take();
+        for (_, task) in tasks {
+            // Note that the future is dropped after the `task.future` borrow is
+            // released.
+            drop(task.future.take());
+        }
+        drop(queued);
+    }
+
     /// Run the executor without observing activity.
     pub(crate) fn run(&self) -> SimResult {
         self.run_internal(None, |_| Ok(()))
@@ -319,23 +346,22 @@ impl Executor {
             task_queue.shuffle(&mut *self.state.task_order_rng.borrow_mut());
         }
 
-        // Poll each queued task once. Pending tasks must arrange to be queued
-        // again through a saved waker; they are not retained here.
+        // Poll each queued handle once. Pending tasks use their wakers to be
+        // queued for another poll.
         for task in task_queue.drain(..) {
             let waker = waker_for_task(&task);
             let mut context = Context::from_waker(&waker);
 
             if let Some(poll_result) = task.poll(&mut context) {
                 stats.futures_polled += 1;
-                match poll_result {
-                    Poll::Ready(Err(e)) => {
-                        stats.futures_completed += 1;
-                        return Err(e);
-                    }
-                    Poll::Ready(Ok(())) => {
-                        stats.futures_completed += 1;
-                    }
-                    Poll::Pending => {}
+                if let Poll::Ready(result) = poll_result {
+                    stats.futures_completed += 1;
+                    self.state
+                        .task_registry
+                        .borrow_mut()
+                        .remove(task.registry_slot);
+                    drop(task.future.take());
+                    result?;
                 }
             }
         }
@@ -375,15 +401,33 @@ pub struct Spawner {
 
 impl Spawner {
     pub fn spawn(&self, future: impl Future<Output = SimResult> + 'static) {
-        self.state
-            .new_tasks
-            .borrow_mut()
-            .push(Rc::new(Task::new(future, self.state.clone())));
+        assert!(
+            !self.state.shutdown.get(),
+            "task spawn after executor dropped"
+        );
+
+        // We need to create a Task and add it to both of these collections.
+        let mut queue = self.state.new_tasks.borrow_mut();
+        let mut registry = self.state.task_registry.borrow_mut();
+
+        // Both collections will attempt to allocate more memory if already at
+        // capcity, which can panic.
+
+        // Ensuring there is capacity up front should ensure the Task either
+        // correctly ends up in both collections, or neither if there is a
+        // panic.
+        queue.reserve(1);
+        registry.reserve(1);
+
+        let entry = registry.vacant_entry();
+        let task = Rc::new(Task::new(future, self.state.clone(), entry.key()));
+        entry.insert(task.clone());
+        queue.push(task);
     }
 }
 
 #[must_use]
-pub fn new_executor_and_spawner(top: &Rc<Entity>) -> (Executor, Spawner) {
+pub(crate) fn new_executor_and_spawner(top: &Rc<Entity>) -> (Executor, Spawner) {
     let state = Rc::new(ExecutorState::new(top));
     (
         Executor {
@@ -397,7 +441,7 @@ pub fn new_executor_and_spawner(top: &Rc<Entity>) -> (Executor, Spawner) {
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
-    use std::rc::Rc;
+    use std::rc::{Rc, Weak};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll};
     use std::time::Duration;
@@ -413,6 +457,22 @@ mod tests {
         Executor {
             state: Rc::new(ExecutorState::new(top)),
         }
+    }
+
+    fn new_registered_task<F>(
+        executor: &Executor,
+        make_future: impl FnOnce(&Weak<Task>) -> F,
+    ) -> Rc<Task>
+    where
+        F: Future<Output = SimResult> + 'static,
+    {
+        let mut registry = executor.state.task_registry.borrow_mut();
+        let entry = registry.vacant_entry();
+        let task = Rc::new_cyclic(|weak| {
+            Task::new(make_future(weak), executor.state.clone(), entry.key())
+        });
+        entry.insert(task.clone());
+        task
     }
 
     struct PendingOnce {
@@ -442,13 +502,10 @@ mod tests {
             let executor = new_executor(&top);
             let completed = Rc::new(Cell::new(false));
             let completion = completed.clone();
-            let task = Rc::new(Task::new(
-                async move {
-                    completion.set(true);
-                    Ok(())
-                },
-                executor.state.clone(),
-            ));
+            let task = new_registered_task(&executor, |_| async move {
+                completion.set(true);
+                Ok(())
+            });
             let borrowed = waker_for_task(&task);
             let owned = use_owned_waker.then(|| Waker::clone(&borrowed));
             let waker = owned.as_ref().unwrap_or(&borrowed);
@@ -462,7 +519,7 @@ mod tests {
             executor.step(&mut Vec::new(), &mut stats).unwrap();
             assert!(completed.get());
             assert_eq!(stats.futures_polled, 1);
-            assert_eq!(Rc::strong_count(&task), references);
+            assert_eq!(Rc::strong_count(&task), references - 1);
             drop(owned);
             assert_eq!(Rc::strong_count(&task), 1);
         }
@@ -474,16 +531,13 @@ mod tests {
         let top = toplevel(&tracker, "top");
         let executor = new_executor(&top);
         let observed_references = Rc::new(Cell::new(0));
-        let task: Rc<Task> = Rc::new_cyclic(|weak| {
+        let task = new_registered_task(&executor, |weak| {
             let weak = weak.clone();
             let observed = observed_references.clone();
-            Task::new(
-                async move {
-                    observed.set(weak.strong_count());
-                    Ok(())
-                },
-                executor.state.clone(),
-            )
+            async move {
+                observed.set(weak.strong_count());
+                Ok(())
+            }
         });
         executor.state.new_tasks.borrow_mut().push(task.clone());
 
@@ -492,8 +546,8 @@ mod tests {
             .step(&mut task_queue, &mut ExecutorStats::default())
             .unwrap();
 
-        // The test handle and the executor's task handle
-        assert_eq!(observed_references.get(), 2);
+        // The test handle, the drained queue handle, and the registry handle.
+        assert_eq!(observed_references.get(), 3);
         assert_eq!(Rc::strong_count(&task), 1);
     }
 
@@ -514,21 +568,23 @@ mod tests {
                 Poll::Pending
             }
         });
-        let task = Rc::new(Task::new(future, executor.state.clone()));
+        let task = new_registered_task(&executor, |_| future);
         let weak = Rc::downgrade(&task);
         executor.state.new_tasks.borrow_mut().push(task);
         let mut stats = ExecutorStats::default();
         let mut task_queue = Vec::new();
 
         executor.step(&mut task_queue, &mut stats).unwrap();
-        assert_eq!(weak.strong_count(), 1);
+        assert_eq!(weak.strong_count(), 2);
         assert!(executor.state.new_tasks.borrow().is_empty());
+        assert_eq!(executor.state.task_registry.borrow().len(), 1);
 
         saved_waker.borrow_mut().take().unwrap().wake();
         assert_eq!(executor.state.new_tasks.borrow().len(), 1);
         executor.step(&mut task_queue, &mut stats).unwrap();
 
         assert_eq!(weak.strong_count(), 0);
+        assert!(executor.state.task_registry.borrow().is_empty());
         assert_eq!(stats.futures_polled, 2);
         assert_eq!(stats.futures_completed, 1);
     }
@@ -538,7 +594,7 @@ mod tests {
         let tracker = dev_null_tracker();
         let top = toplevel(&tracker, "top");
         let executor = new_executor(&top);
-        let task = Rc::new(Task::new(async { Ok(()) }, executor.state.clone()));
+        let task = new_registered_task(&executor, |_| async { Ok(()) });
         let weak = Rc::downgrade(&task);
         let owned = {
             let borrowed = waker_for_task(&task);
@@ -547,9 +603,9 @@ mod tests {
         drop(task);
 
         let cloned = owned.clone();
-        assert_eq!(weak.strong_count(), 2);
+        assert_eq!(weak.strong_count(), 3);
         drop(owned);
-        assert_eq!(weak.strong_count(), 1);
+        assert_eq!(weak.strong_count(), 2);
 
         cloned.wake();
         assert_eq!(executor.state.new_tasks.borrow().len(), 1);
@@ -565,7 +621,7 @@ mod tests {
         let tracker = dev_null_tracker();
         let top = toplevel(&tracker, "top");
         let executor = new_executor(&top);
-        let task = Rc::new(Task::new(async { Ok(()) }, executor.state.clone()));
+        let task = new_registered_task(&executor, |_| async { Ok(()) });
         let weak = Rc::downgrade(&task);
         let waker = Waker::clone(&waker_for_task(&task));
         drop(task);
@@ -575,6 +631,10 @@ mod tests {
 
         assert!(result.is_err());
         assert!(queue.is_empty());
+        assert_eq!(weak.strong_count(), 1);
+
+        drop(queue);
+        executor.shutdown();
         assert_eq!(weak.strong_count(), 0);
     }
 
@@ -583,10 +643,7 @@ mod tests {
         let tracker = dev_null_tracker();
         let top = toplevel(&tracker, "top");
         let executor = new_executor(&top);
-        let task = Rc::new(Task::new(
-            async { panic!("poll failed") },
-            executor.state.clone(),
-        ));
+        let task = new_registered_task(&executor, |_| async { panic!("poll failed") });
         executor.state.new_tasks.borrow_mut().push(task.clone());
         let mut task_queue = Vec::new();
 
@@ -596,6 +653,9 @@ mod tests {
 
         assert!(result.is_err());
         assert!(task_queue.is_empty());
+        assert_eq!(Rc::strong_count(&task), 2);
+
+        executor.shutdown();
         assert_eq!(Rc::strong_count(&task), 1);
     }
 
@@ -706,6 +766,7 @@ mod tests {
         let result = executor.run();
 
         assert!(result.is_err());
+        assert!(executor.state.task_registry.borrow().is_empty());
         assert_eq!(
             executor.stats(),
             ExecutorStats {
