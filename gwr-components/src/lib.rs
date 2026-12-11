@@ -11,6 +11,7 @@ pub mod delay;
 pub mod flow_controls;
 pub mod queue;
 pub mod router;
+mod signal;
 pub mod sink;
 pub mod source;
 pub mod state_machine;

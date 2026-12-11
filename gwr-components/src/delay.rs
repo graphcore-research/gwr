@@ -193,17 +193,17 @@ use std::rc::Rc;
 
 use async_trait::async_trait;
 use gwr_engine::engine::Engine;
-use gwr_engine::events::repeated::Repeated;
 use gwr_engine::executor::Spawner;
 use gwr_engine::port::{InPort, OutPort, PortStateResult};
 use gwr_engine::sim_error;
 use gwr_engine::time::clock::{Clock, ClockTick};
-use gwr_engine::traits::{Event, Runnable, SimObject};
+use gwr_engine::traits::{Runnable, SimObject};
 use gwr_engine::types::SimResult;
 use gwr_model_builder::{EntityDisplay, EntityGet};
 use gwr_track::entity::Entity;
 use gwr_track::tracker::aka::Aka;
 
+use crate::signal::Signal;
 use crate::{connect_tx, port_rx, take_option};
 
 #[derive(EntityGet, EntityDisplay)]
@@ -218,8 +218,8 @@ where
 
     rx: RefCell<Option<InPort<T>>>,
     pending: Rc<RefCell<VecDeque<(T, ClockTick)>>>,
-    pending_changed: Repeated<()>,
-    output_changed: Repeated<()>,
+    pending_changed: Rc<Signal>,
+    output_changed: Rc<Signal>,
     tx: RefCell<Option<OutPort<T>>>,
 
     error_on_output_stall: RefCell<bool>,
@@ -248,8 +248,8 @@ where
             delay_ticks: RefCell::new(delay_ticks),
             rx: RefCell::new(Some(rx)),
             pending: Rc::new(RefCell::new(VecDeque::new())),
-            pending_changed: Repeated::default(),
-            output_changed: Repeated::default(),
+            pending_changed: Rc::default(),
+            output_changed: Rc::default(),
             tx: RefCell::new(Some(tx)),
             error_on_output_stall: RefCell::new(false),
         });
@@ -337,7 +337,7 @@ where
                 // Enforce back-pressure by waiting until there is room in the
                 // pending queue
                 while self.pending.borrow().len() >= delay_ticks {
-                    self.output_changed.listen().await;
+                    self.output_changed.wait().await;
                 }
             }
         }
@@ -349,8 +349,8 @@ async fn run_tx<T>(
     mut tx: OutPort<T>,
     clock: &Clock,
     pending: Rc<RefCell<VecDeque<(T, ClockTick)>>>,
-    pending_changed: Repeated<()>,
-    output_changed: Repeated<()>,
+    pending_changed: Rc<Signal>,
+    output_changed: Rc<Signal>,
     error_on_output_stall: bool,
 ) -> SimResult
 where
@@ -381,7 +381,7 @@ where
                 output_changed.notify();
             }
             None => {
-                pending_changed.listen().await;
+                pending_changed.wait().await;
             }
         }
     }

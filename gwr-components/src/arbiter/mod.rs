@@ -13,17 +13,17 @@ use std::rc::Rc;
 
 use async_trait::async_trait;
 use gwr_engine::engine::Engine;
-use gwr_engine::events::once::Once;
 use gwr_engine::executor::Spawner;
 use gwr_engine::port::{InPort, OutPort, PortStateResult};
 use gwr_engine::time::clock::Clock;
-use gwr_engine::traits::{Event, Runnable, SimObject};
+use gwr_engine::traits::{Runnable, SimObject};
 use gwr_engine::types::SimResult;
 use gwr_model_builder::{EntityDisplay, EntityGet};
 use gwr_track::entity::Entity;
 use gwr_track::trace;
 use gwr_track::tracker::aka::Aka;
 
+use crate::signal::Signal;
 use crate::{connect_tx, take_option};
 
 pub mod policy;
@@ -31,16 +31,16 @@ pub mod policy;
 #[derive(Default)]
 struct ArbiterSharedState<T> {
     input_values: RefCell<Vec<Option<T>>>,
-    arbiter_event: RefCell<Option<Once<()>>>,
-    waiting_put: Vec<RefCell<Option<Once<()>>>>,
+    arbiter_event: Signal,
+    waiting_put: Vec<Signal>,
 }
 
 impl<T> ArbiterSharedState<T> {
     fn new(capacity: usize) -> Self {
         Self {
             input_values: RefCell::new((0..capacity).map(|_| None).collect()),
-            arbiter_event: RefCell::new(None),
-            waiting_put: (0..capacity).map(|_| RefCell::new(None)).collect(),
+            arbiter_event: Signal::default(),
+            waiting_put: (0..capacity).map(|_| Signal::default()).collect(),
         }
     }
 }
@@ -149,36 +149,19 @@ where
 
         // Drive the output
         loop {
-            let wait_event;
-            loop {
-                let value;
-                let wake_event;
-                {
-                    let mut input_values = self.shared_state.input_values.borrow_mut();
-                    let t = policy.arbitrate(&self.entity, &mut input_values);
-                    match t {
-                        Some((i, t)) => {
-                            trace!(self.entity ; "grant {}: {}", i, t.id());
-                            wake_event = self.shared_state.waiting_put[i].borrow_mut().take();
-                            value = t;
-                        }
-                        None => {
-                            wait_event = Once::default();
-                            trace!(self.entity ; "arb wait");
-                            *self.shared_state.arbiter_event.borrow_mut() =
-                                Some(wait_event.clone());
-                            break;
-                        }
-                    }
-                }
-
-                if let Some(event) = wake_event {
-                    event.notify()?;
-                }
-                self.entity.track_exit(value.id());
-                tx.put(value)?.await;
-            }
-            wait_event.listen().await;
+            let grant = policy.arbitrate(
+                &self.entity,
+                &mut self.shared_state.input_values.borrow_mut(),
+            );
+            let Some((input, value)) = grant else {
+                trace!(self.entity ; "arb wait");
+                self.shared_state.arbiter_event.wait().await;
+                continue;
+            };
+            trace!(self.entity ; "grant {}: {}", input, value.id());
+            self.shared_state.waiting_put[input].notify();
+            self.entity.track_exit(value.id());
+            tx.put(value)?.await;
         }
     }
 }
@@ -195,24 +178,14 @@ async fn run_input<T: SimObject>(
 
         // Check if this input needs to wait for the previous value to be
         // handled
-        let wait_for_space = match shared_state.input_values.borrow()[input_idx].as_ref() {
-            Some(_) => {
-                let wait_for_space = Once::default();
-                *shared_state.waiting_put[input_idx].borrow_mut() = Some(wait_for_space.clone());
-                Some(wait_for_space)
-            }
-            None => None,
-        };
-        if let Some(wait_event) = wait_for_space {
-            wait_event.listen().await;
+        if shared_state.input_values.borrow()[input_idx].is_some() {
+            shared_state.waiting_put[input_idx].wait().await;
         }
 
         // Set the value for this input
         shared_state.input_values.borrow_mut()[input_idx] = Some(value);
 
         // Wake up the arbiter if it has paused on an event
-        if let Some(arbiter_event) = shared_state.arbiter_event.borrow_mut().take() {
-            arbiter_event.notify().unwrap();
-        }
+        shared_state.arbiter_event.notify();
     }
 }
