@@ -200,7 +200,7 @@ impl LoadStoreUnit {
                     if activity_guard.is_none() {
                         // Reuse a lane released in this tick before allocating
                         // one.
-                        self.clock.wait_phase(END).await;
+                        self.clock.wait_phase(END)?.await;
                         activity_guard = Some(ActivityLanes::begin_in_group(
                             activity_lanes,
                             activity_name,

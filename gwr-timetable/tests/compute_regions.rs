@@ -1404,10 +1404,24 @@ fn compute_completion_tick_overflow_is_an_error() {
     let tracking: Tracker = tracker;
     let mut engine = Engine::new(&tracking);
     let clock = engine.default_clock();
+    // A single four-add tile has an exactly representable duration near 2^64.
+    // Its input reads delay computation enough to overflow the completion tick.
+    let compute_ticks = u64::MAX - 4095;
+    let ops_per_tick = 4.0 / compute_ticks as f64;
     let platform_yaml = include_str!("../examples/compute_region_platform.yaml")
-        .replace("ops_per_tick: 1", "ops_per_tick: 5e-19");
+        .replacen(
+            "ops_per_tick: 1",
+            &format!("ops_per_tick: {ops_per_tick:e}"),
+            1,
+        )
+        .replace(
+            "capacity_bytes: 1MiB",
+            "capacity_bytes: 1MiB, delay_ticks: 10000",
+        );
     let platform = Rc::new(Platform::from_string(&engine, &clock, &platform_yaml).unwrap());
-    let graph = TimetableFile::from_string(include_str!("../examples/fused_add_mul.yaml"))
+    let timetable_yaml =
+        include_str!("../examples/fused_add_mul.yaml").replace("shape: [8]", "shape: [4]");
+    let graph = TimetableFile::from_string(&timetable_yaml)
         .unwrap()
         .into_graph()
         .unwrap();
