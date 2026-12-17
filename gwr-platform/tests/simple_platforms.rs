@@ -145,6 +145,11 @@ macro_rules! pe_mem_config {
     ($num_active_requests:expr) => {
         format!(
             "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm0
     devices:
@@ -191,9 +196,7 @@ connections:
 
 fn run_compute_with_direct_memory(num_active_requests: usize) -> (Engine, Clock) {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
-    let platform =
-        Platform::from_string(&engine, &clock, pe_mem_config!(num_active_requests)).unwrap();
+    let platform = Platform::from_string(&mut engine, pe_mem_config!(num_active_requests)).unwrap();
 
     assert_eq!(platform.num_pes(), 1);
     assert_eq!(platform.num_memories(), 1);
@@ -204,17 +207,20 @@ fn run_compute_with_direct_memory(num_active_requests: usize) -> (Engine, Clock)
     platform.attach_dispatcher(&dispatcher);
 
     run_simulation!(engine);
-    (engine, clock)
+    (engine, platform.default_clock().clone())
 }
 
 fn run_compute_with_fabric_memory(num_active_requests: usize) -> (Engine, Clock) {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
     let platform = Platform::from_string(
-        &engine,
-        &clock,
+        &mut engine,
         format!(
             "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm0
     devices:
@@ -285,7 +291,7 @@ connections:
     platform.attach_dispatcher(&dispatcher);
 
     run_simulation!(engine);
-    (engine, clock)
+    (engine, platform.default_clock().clone())
 }
 
 fn strided_or_contiguous_copy_dispatcher(strided: bool) -> Rc<dyn Dispatch> {
@@ -327,12 +333,16 @@ assignments:
     ))
 }
 
-fn copy_platform_with_sram(engine: &Engine, clock: &Clock, sram_bytes: usize) -> Platform {
+fn copy_platform_with_sram(engine: &mut Engine, sram_bytes: usize) -> Platform {
     Platform::from_string(
         engine,
-        clock,
         &format!(
             "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm0
     devices:
@@ -379,18 +389,16 @@ connections:
 
 fn copy_completion_time(strided: bool) -> f64 {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
-    let platform = copy_platform_with_sram(&engine, &clock, 16);
+    let platform = copy_platform_with_sram(&mut engine, 16);
     platform.attach_dispatcher(&strided_or_contiguous_copy_dispatcher(strided));
 
     engine.run().unwrap();
-    clock.time_now_ns()
+    platform.default_clock().time_now_ns()
 }
 
 fn run_partial_transfer(address: u64, bytes: usize) -> Platform {
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
-    let platform = Platform::from_string(&engine, &clock, pe_mem_config!(1)).unwrap();
+    let platform = Platform::from_string(&mut engine, pe_mem_config!(1)).unwrap();
     let program = from_str(
         r"
 inputs: [A]
@@ -428,13 +436,12 @@ assignments:
 #[test]
 fn insufficient_sram_rejects_the_complete_working_set_before_execution() {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
-    let platform = copy_platform_with_sram(&engine, &clock, 1);
+    let platform = copy_platform_with_sram(&mut engine, 1);
     platform.attach_dispatcher(&strided_or_contiguous_copy_dispatcher(true));
 
     let error = engine.run().unwrap_err();
     assert!(error.to_string().contains("tile requires 16 SRAM bytes"));
-    assert_eq!(clock.time_now_ns(), 0.0);
+    assert_eq!(platform.default_clock().time_now_ns(), 0.0);
 }
 
 #[test]
@@ -500,12 +507,15 @@ fn compute_tasks_complete_through_a_fabric() {
 #[test]
 fn compute_tasks_report_cache_hits_backing_traffic_and_completion_time() {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
     let platform = Platform::from_string(
-        &engine,
-        &clock,
+        &mut engine,
         &format!(
             "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm0
     devices:
@@ -582,7 +592,7 @@ connections:
         ),
         (64, 64)
     );
-    assert_eq!(clock.time_now_ns(), 154.0);
+    assert_eq!(platform.default_clock().time_now_ns(), 154.0);
 }
 
 #[test]
@@ -595,7 +605,6 @@ fn coherent_examples_run_with_one_parent_and_one_child_slot() {
         for routed in [false, true] {
             // Restrict each example to one tracked parent and one active fill.
             let mut engine = start_test(file!());
-            let clock = engine.default_clock();
             let source = source.replace("      bw_bytes_per_tick: 32", "      bw_bytes_per_tick: 32\n      max_inflight_parents: 1\n      max_inflight_fills: 1");
 
             // Exercise the same workload with both fabric implementations.
@@ -606,7 +615,7 @@ fn coherent_examples_run_with_one_parent_and_one_child_slot() {
             };
 
             // Build the platform, attach work, and run it to completion.
-            let platform = Platform::from_string(&engine, &clock, &source).unwrap();
+            let platform = Platform::from_string(&mut engine, &source).unwrap();
             platform.attach_dispatcher(&two_add_tasks_dispatcher());
             engine.run().unwrap();
 
@@ -633,11 +642,14 @@ fn coherent_examples_run_with_one_parent_and_one_child_slot() {
 #[test]
 fn pe_routes_reads_and_writes_to_striped_banks() {
     let mut engine = start_test(file!());
-    let clock = engine.default_clock();
     let platform = Platform::from_string(
-        &engine,
-        &clock,
+        &mut engine,
         "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm0
     devices:

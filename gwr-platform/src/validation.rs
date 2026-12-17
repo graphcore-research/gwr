@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use gwr_engine::sim_error;
+use gwr_engine::time::clock::validate_frequency_mhz;
 use gwr_engine::types::{SimError, SimResult};
 
 use crate::builder::DEFAULT_ADDRESS_SPACE_ACCESS_BYTES;
 use crate::connection_id::{CachePortId, ConnectionEndpointId, parse_connection_endpoint_id};
-use crate::resolved::{ModelConfigs, ResolvedPlatform};
+use crate::resolved::{ClockConfigs, ModelConfigs, ResolvedPlatform};
 use crate::types::{
     AddressRegionSection, AddressSpaceSection, CacheSection, FabricSection, MemoryMapSection,
     MemorySection, PlatformConfig,
@@ -18,7 +19,8 @@ impl PlatformConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if a fabric or physical memory range is invalid, or if
+    /// Returns an error if a clock definition or reference is invalid, if a
+    /// fabric or physical memory range is invalid, or if
     /// a memory map or processing element references an unknown object, or if
     /// a physical memory is not aligned to a processing element's LSU access
     /// size or a cache's line size.
@@ -27,6 +29,7 @@ impl PlatformConfig {
     }
 
     pub(crate) fn resolve(&self) -> Result<ResolvedPlatform, SimError> {
+        let clocks = self.resolve_clocks()?;
         let lookup = self.validation_lookup()?;
         let effective = ModelConfigs::new(self)?;
         Self::validate_memory_ranges(&effective)?;
@@ -34,7 +37,70 @@ impl PlatformConfig {
         self.validate_memory_fetch_alignment(&lookup, &effective)?;
         let connections = self.validate_connections(&lookup, &effective)?;
         self.validate_coherence(&effective, &connections)?;
-        ResolvedPlatform::new(self, effective, connections)
+        ResolvedPlatform::new(self, clocks, effective, connections)
+    }
+
+    pub(crate) fn resolve_clocks(&self) -> Result<ClockConfigs<'_>, SimError> {
+        let mut indices = HashMap::with_capacity(self.clocks.len());
+        for (index, clock) in self.clocks.iter().enumerate() {
+            if indices.insert(clock.name.as_str(), index).is_some() {
+                return sim_error!("Duplicate clock name {}", clock.name);
+            }
+        }
+        let &default = indices
+            .get(self.default_clock.as_str())
+            .ok_or_else(|| SimError(format!("Unknown default clock '{}'", self.default_clock)))?;
+        let clock_references = self
+            .processing_elements
+            .iter()
+            .flatten()
+            .map(|pe| ("processing element", &pe.name, &pe.clock))
+            .chain(
+                self.caches
+                    .iter()
+                    .flatten()
+                    .map(|cache| ("cache", &cache.name, &cache.clock)),
+            )
+            .chain(
+                self.fabrics
+                    .iter()
+                    .flatten()
+                    .map(|fabric| ("fabric", &fabric.name, &fabric.clock)),
+            )
+            .chain(
+                self.memories
+                    .iter()
+                    .flatten()
+                    .map(|memory| ("memory", &memory.name, &memory.clock)),
+            )
+            .chain(
+                self.coherency_managers
+                    .iter()
+                    .flatten()
+                    .map(|manager| ("coherency manager", &manager.name, &manager.clock)),
+            );
+        for (kind, name, clock) in clock_references {
+            if let Some(clock) = clock
+                && !indices.contains_key(clock.as_str())
+            {
+                return sim_error!("Unknown clock '{}' for {} '{}'", clock, kind, name);
+            }
+        }
+
+        let frequencies = self
+            .clocks
+            .iter()
+            .map(|clock| {
+                validate_frequency_mhz(clock.frequency_mhz)
+                    .map_err(|error| SimError(format!("Clock '{}': {error}", clock.name)))?;
+                Ok(clock.frequency_mhz)
+            })
+            .collect::<Result<_, SimError>>()?;
+        Ok(ClockConfigs {
+            indices,
+            default,
+            frequencies,
+        })
     }
 
     fn validation_lookup(&self) -> Result<PlatformValidationLookup<'_>, SimError> {

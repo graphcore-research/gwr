@@ -22,6 +22,18 @@ use crate::types::{
 };
 use crate::{DeviceIds, assign_device_ids};
 
+pub(crate) struct ClockConfigs<'a> {
+    pub indices: HashMap<&'a str, usize>,
+    pub default: usize,
+    pub frequencies: Vec<f64>,
+}
+
+impl ClockConfigs<'_> {
+    fn index(&self, selection: Option<&str>) -> usize {
+        selection.map_or(self.default, |name| self.indices[name])
+    }
+}
+
 // Pair each effective configuration with its source during validation. This
 // transient borrow disappears before any runtime object is instantiated.
 pub(crate) struct Configured<'a, S, C> {
@@ -89,6 +101,7 @@ impl<'a> ModelConfigs<'a> {
 
 pub(crate) struct ResolvedPe {
     pub name: String,
+    pub clock: usize,
     pub config: ProcessingElementConfig,
     pub device_id: DeviceId,
     pub address_space: Rc<AddressSpace>,
@@ -96,29 +109,40 @@ pub(crate) struct ResolvedPe {
 
 pub(crate) struct ResolvedMemory {
     pub name: String,
+    pub clock: usize,
     pub config: MemoryConfig,
 }
 
 pub(crate) struct ResolvedCache {
     pub name: String,
+    pub clock: usize,
     pub config: CacheConfig,
     pub coherence: Option<CoherenceConfig>,
 }
 
+pub(crate) struct ResolvedManager {
+    pub name: String,
+    pub clock: usize,
+    pub config: CoherencyManagerConfig,
+}
+
 pub(crate) struct ResolvedFabric {
     pub name: String,
+    pub clock: usize,
     pub kind: FabricKind,
     pub config: Rc<FabricConfig>,
     pub routing: FabricRoutingAlgorithm,
 }
 
 pub(crate) struct ResolvedPlatform {
+    pub clock_frequencies: Vec<f64>,
+    pub default_clock: usize,
     pub pes: Vec<ResolvedPe>,
     pub memories: Vec<ResolvedMemory>,
     pub caches: Vec<ResolvedCache>,
-    pub managers: Vec<(String, CoherencyManagerConfig)>,
+    pub managers: Vec<ResolvedManager>,
     pub fabrics: Vec<ResolvedFabric>,
-    pub connections: Vec<[Endpoint; 2]>,
+    pub connections: Vec<ResolvedConnection>,
     pub device_names_by_id: HashMap<u64, String>,
     pub reachable_memories: Vec<HashSet<DeviceId>>,
 }
@@ -133,16 +157,22 @@ pub(crate) enum Endpoint {
     Fabric(usize, usize),
 }
 
+pub(crate) struct ResolvedConnection {
+    pub endpoints: [Endpoint; 2],
+    pub null_clock: Option<usize>,
+}
+
 impl ResolvedPlatform {
     pub fn new(
         config: &PlatformConfig,
+        clocks: ClockConfigs<'_>,
         models: ModelConfigs<'_>,
         connections: Vec<[ConnectionEndpointId; 2]>,
     ) -> Result<Self, SimError> {
         let device_ids = assign_device_ids(config)?;
         let memory_maps = resolve_memory_maps(config, &models.memories, &device_ids)?;
         let address_spaces = resolve_address_spaces(config, &memory_maps, &device_ids)?;
-        let managers = resolve_managers(config, &memory_maps, &device_ids);
+        let managers = resolve_managers(config, &clocks, &memory_maps, &device_ids);
         let caches = models
             .caches
             .into_iter()
@@ -176,6 +206,7 @@ impl ResolvedPlatform {
                     .transpose()?;
                 Ok(ResolvedCache {
                     name: cache.section.name.clone(),
+                    clock: clocks.index(cache.section.clock.as_deref()),
                     config: cache.config,
                     coherence,
                 })
@@ -186,6 +217,7 @@ impl ResolvedPlatform {
             .into_iter()
             .map(|pe| ResolvedPe {
                 name: pe.section.name.clone(),
+                clock: clocks.index(pe.section.clock.as_deref()),
                 device_id: device_ids[&pe.section.name],
                 address_space: address_spaces[pe.section.address_space.as_str()].clone(),
                 config: pe.config,
@@ -196,6 +228,7 @@ impl ResolvedPlatform {
             .into_iter()
             .map(|memory| ResolvedMemory {
                 name: memory.section.name.clone(),
+                clock: clocks.index(memory.section.clock.as_deref()),
                 config: memory.config,
             })
             .collect();
@@ -204,12 +237,15 @@ impl ResolvedPlatform {
             .into_iter()
             .map(|fabric| ResolvedFabric {
                 name: fabric.section.name.clone(),
+                clock: clocks.index(fabric.section.clock.as_deref()),
                 kind: fabric.section.kind,
                 config: Rc::new(fabric.config.0),
                 routing: fabric.config.1,
             })
             .collect();
         let mut resolved = Self {
+            clock_frequencies: clocks.frequencies,
+            default_clock: clocks.default,
             pes,
             memories,
             caches,
@@ -224,10 +260,29 @@ impl ResolvedPlatform {
         };
         resolved.connections = connections
             .into_iter()
-            .map(|pair| [resolved.endpoint(&pair[0]), resolved.endpoint(&pair[1])])
+            .map(|[left, right]| resolved.connection(&left, &right))
             .collect();
         resolved.resolve_routes(&device_ids)?;
         Ok(resolved)
+    }
+
+    fn connection(
+        &self,
+        left: &ConnectionEndpointId,
+        right: &ConnectionEndpointId,
+    ) -> ResolvedConnection {
+        let endpoints = [self.endpoint(left), self.endpoint(right)];
+        let null_clock = match endpoints {
+            [Endpoint::Null, Endpoint::Cache(index, _)]
+            | [Endpoint::Cache(index, _), Endpoint::Null] => Some(self.caches[index].clock),
+            [Endpoint::Null, Endpoint::Fabric(index, _)]
+            | [Endpoint::Fabric(index, _), Endpoint::Null] => Some(self.fabrics[index].clock),
+            _ => None,
+        };
+        ResolvedConnection {
+            endpoints,
+            null_clock,
+        }
     }
 
     fn resolve_routes(&mut self, device_ids: &DeviceIds) -> Result<(), SimError> {
@@ -304,7 +359,7 @@ impl ResolvedPlatform {
             ConnectionEndpointId::CoherencyManager { name } => Endpoint::Manager(
                 self.managers
                     .iter()
-                    .position(|manager| &manager.0 == name)
+                    .position(|manager| &manager.name == name)
                     .expect("validated manager"),
             ),
             ConnectionEndpointId::FabricPort {
@@ -332,7 +387,7 @@ impl ResolvedPlatform {
         match endpoint {
             Endpoint::Pe(index) => Some(self.pes[index].device_id),
             Endpoint::Memory(index) => device_ids.get(&self.memories[index].name).copied(),
-            Endpoint::Manager(index) => device_ids.get(&self.managers[index].0).copied(),
+            Endpoint::Manager(index) => device_ids.get(&self.managers[index].name).copied(),
             Endpoint::Cache(index, CachePortId::Mem) => {
                 device_ids.get(&self.caches[index].name).copied()
             }
@@ -343,9 +398,10 @@ impl ResolvedPlatform {
 
 fn resolve_managers(
     config: &PlatformConfig,
+    clocks: &ClockConfigs<'_>,
     memory_maps: &HashMap<&str, Rc<MemoryMap>>,
     device_ids: &DeviceIds,
-) -> Vec<(String, CoherencyManagerConfig)> {
+) -> Vec<ResolvedManager> {
     config
         .coherency_managers
         .iter()
@@ -362,7 +418,11 @@ fn resolve_managers(
             if let Some(operations) = section.config.operations_per_tick {
                 config = config.with_operations_per_tick(operations);
             }
-            (section.name.clone(), config)
+            ResolvedManager {
+                name: section.name.clone(),
+                clock: clocks.index(section.clock.as_deref()),
+                config,
+            }
         })
         .collect::<Vec<_>>()
 }
@@ -419,17 +479,16 @@ struct Topology(HashMap<Endpoint, HashSet<Endpoint>>);
 impl Topology {
     fn new(platform: &ResolvedPlatform) -> Self {
         let mut edges = HashMap::<_, HashSet<_>>::new();
-        for [left, right] in
-            platform
-                .connections
-                .iter()
-                .copied()
-                .chain((0..platform.caches.len()).map(|index| {
-                    [
-                        Endpoint::Cache(index, CachePortId::Dev),
-                        Endpoint::Cache(index, CachePortId::Mem),
-                    ]
-                }))
+        for [left, right] in platform
+            .connections
+            .iter()
+            .map(|connection| connection.endpoints)
+            .chain((0..platform.caches.len()).map(|index| {
+                [
+                    Endpoint::Cache(index, CachePortId::Dev),
+                    Endpoint::Cache(index, CachePortId::Mem),
+                ]
+            }))
         {
             if left == Endpoint::Null || right == Endpoint::Null {
                 continue;

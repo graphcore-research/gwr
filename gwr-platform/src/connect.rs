@@ -12,14 +12,14 @@ use gwr_track::entity::GetEntity;
 
 use crate::Platform;
 use crate::connection_id::CachePortId;
-use crate::resolved::Endpoint;
+use crate::resolved::{Endpoint, ResolvedConnection};
 
 pub(crate) fn connect_ports(
     engine: &Engine,
-    clock: &Clock,
     platform: &Platform,
     managers: &[Rc<CoherencyManager>],
-    connections: &[[Endpoint; 2]],
+    connections: &[ResolvedConnection],
+    clocks: &[Clock],
 ) -> SimResult {
     let receive = |endpoint| match endpoint {
         Endpoint::Pe(index) => platform.processing_elements[index].port_rx(),
@@ -43,8 +43,9 @@ pub(crate) fn connect_ports(
         Endpoint::Fabric(index, port) => platform.fabrics[index].connect_port_egress_i(port, state),
         Endpoint::Null => unreachable!("null endpoints use standalone ports"),
     };
-    for &[left, right] in connections {
-        if left == Endpoint::Null || right == Endpoint::Null {
+    for connection in connections {
+        let [left, right] = connection.endpoints;
+        if let Some(clock) = connection.null_clock {
             let endpoint = if left == Endpoint::Null { right } else { left };
             let (entity, tx_name, rx_name) = match endpoint {
                 Endpoint::Fabric(index, port) => (
@@ -60,7 +61,7 @@ pub(crate) fn connect_ports(
                 _ => unreachable!("validated null peer"),
             };
             OutPort::new(entity, &tx_name).connect(receive(endpoint))?;
-            let rx = InPort::new(engine, clock, entity, &rx_name);
+            let rx = InPort::new(engine, &clocks[clock], entity, &rx_name);
             connect(endpoint, rx.state())?;
         } else {
             connect(left, receive(right))?;

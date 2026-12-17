@@ -148,8 +148,7 @@ fn explanation_does_not_execute_or_change_prepared_state() {
     let tracker = Rc::new(TestTracker::new(1000, Level::Trace));
     let tracking: Tracker = tracker.clone();
     let mut engine = Engine::new(&tracking);
-    let clock = engine.default_clock();
-    let platform = Rc::new(Platform::from_string(&engine, &clock, PLATFORM).unwrap());
+    let platform = Rc::new(Platform::from_string(&mut engine, PLATFORM).unwrap());
     let graph = TimetableFile::from_string(TIMETABLE)
         .unwrap()
         .into_graph()
@@ -159,7 +158,7 @@ fn explanation_does_not_execute_or_change_prepared_state() {
     let summary = timetable.preparation_description();
     assert_eq!(summary, timetable.preparation_description());
     assert_eq!(before, tracker.events());
-    assert_eq!(clock.tick_now().tick(), 0);
+    assert_eq!(platform.default_clock().tick_now().tick(), 0);
     assert_eq!(timetable.num_graph_nodes_active(), 0);
     let pe = platform.pe("pe0").unwrap();
     assert_eq!(pe.memory_traffic_bytes(), (0, 0));

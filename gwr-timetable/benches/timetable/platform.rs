@@ -8,10 +8,10 @@ use gwr_models::processing_element::compute::{
 };
 use gwr_models::processing_element::tensors::dtype::DataType;
 use gwr_platform::types::{
-    AddressSpaceSection, CacheConfigSection, CacheSection, CoherencyManagerConfigSection,
-    CoherencyManagerSection, ConnectSection, FabricConfigSection, FabricKind, FabricSection,
-    MemoryConfigSection, MemoryKind, MemoryMapSection, MemorySection, PlatformConfig,
-    ProcessingElementConfigSection, ProcessingElementSection,
+    AddressSpaceSection, CacheConfigSection, CacheSection, ClockSection,
+    CoherencyManagerConfigSection, CoherencyManagerSection, ConnectSection, FabricConfigSection,
+    FabricKind, FabricSection, MemoryConfigSection, MemoryKind, MemoryMapSection, MemorySection,
+    PlatformConfig, ProcessingElementConfigSection, ProcessingElementSection,
 };
 
 pub(super) const PES: usize = 60;
@@ -29,12 +29,7 @@ pub(super) fn bank_base(bank: usize) -> u64 {
 /// An 8x8 fabric with 60 PEs, coherent private 32KiB L1 caches, 64KiB SRAM
 /// per PE and four HBM banks, each with its own directory.
 pub(super) fn config() -> PlatformConfig {
-    let pe_config = ProcessingElementConfigSection {
-        num_active_requests: Some(8),
-        sram_bytes: Some(64 * 1024),
-        overhead_size_bytes: Some(8),
-        compute: Some(compute_config()),
-    };
+    let pe_config = processing_element_config();
     // 32 sets * 4 ways * 256-byte lines = 32KiB, private and coherent.
     let cache_config = CacheConfigSection {
         line_size_bytes: Some(256),
@@ -64,6 +59,11 @@ pub(super) fn config() -> PlatformConfig {
                 },
             ),
         ]),
+        clocks: vec![ClockSection {
+            name: "default".to_owned(),
+            frequency_mhz: 1000.0,
+        }],
+        default_clock: "default".to_owned(),
         memory_maps: memory_maps(),
         address_spaces: vec![AddressSpaceSection {
             name: "default".to_owned(),
@@ -76,6 +76,7 @@ pub(super) fn config() -> PlatformConfig {
             (0..PES)
                 .map(|index| ProcessingElementSection {
                     name: endpoint_name("pe", index),
+                    clock: None,
                     address_space: "default".to_owned(),
                     config: pe_config.clone(),
                 })
@@ -85,6 +86,7 @@ pub(super) fn config() -> PlatformConfig {
             (0..PES)
                 .map(|index| CacheSection {
                     name: endpoint_name("l1", index),
+                    clock: None,
                     coherency_managers: Some((0..BANKS).map(|bank| format!("cm{bank}")).collect()),
                     config: cache_config.clone(),
                 })
@@ -93,6 +95,7 @@ pub(super) fn config() -> PlatformConfig {
         coherency_managers: Some(coherency_managers()),
         fabrics: Some(vec![FabricSection {
             name: "interconnect".to_owned(),
+            clock: None,
             kind: FabricKind::Routed,
             columns: 8,
             rows: 8,
@@ -112,6 +115,7 @@ pub(super) fn config() -> PlatformConfig {
             (0..BANKS)
                 .map(|bank| MemorySection {
                     name: format!("hbm{bank}"),
+                    clock: None,
                     kind: MemoryKind::HBM,
                     base_address: bank_base(bank),
                     config: MemoryConfigSection {
@@ -126,7 +130,7 @@ pub(super) fn config() -> PlatformConfig {
     }
 }
 
-fn compute_config() -> ComputeConfig {
+fn processing_element_config() -> ProcessingElementConfigSection {
     let scalar = ExecutionUnitConfig {
         matrix_accumulator_capacity_bytes: None,
         capabilities: vec![CapabilityConfig {
@@ -149,11 +153,16 @@ fn compute_config() -> ComputeConfig {
             },
         }],
     };
-    ComputeConfig {
-        execution_units: BTreeMap::from([
-            ("scalar".to_owned(), scalar),
-            ("matrix".to_owned(), matrix),
-        ]),
+    ProcessingElementConfigSection {
+        num_active_requests: Some(8),
+        sram_bytes: Some(64 * 1024),
+        overhead_size_bytes: Some(8),
+        compute: Some(ComputeConfig {
+            execution_units: BTreeMap::from([
+                ("scalar".to_owned(), scalar),
+                ("matrix".to_owned(), matrix),
+            ]),
+        }),
     }
 }
 
@@ -173,6 +182,7 @@ fn coherency_managers() -> Vec<CoherencyManagerSection> {
     (0..BANKS)
         .map(|bank| CoherencyManagerSection {
             name: format!("cm{bank}"),
+            clock: None,
             memory_map: format!("coherent_bank{bank}"),
             config: CoherencyManagerConfigSection {
                 line_size_bytes: Some(256),

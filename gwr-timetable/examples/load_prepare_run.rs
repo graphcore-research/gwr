@@ -13,10 +13,8 @@ use gwr_timetable::timetable_file::TimetableFile;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
     let platform = Rc::new(Platform::from_file(
-        &engine,
-        &clock,
+        &mut engine,
         &examples.join("compute_region_platform.yaml"),
     )?);
     let graph = TimetableFile::from_file(&examples.join("add_mul.yaml"))?.into_graph()?;
@@ -27,7 +25,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform.attach_dispatcher(&dispatcher);
     engine.run()?;
     timetable.check_tasks_complete()?;
-    println!("Completed at tick {}", clock.tick_now().tick());
+    println!(
+        "Completed at tick {}",
+        platform.default_clock().tick_now().tick()
+    );
     Ok(())
 }
 // ANCHOR_END: example

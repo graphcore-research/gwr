@@ -191,8 +191,7 @@ impl Generator {
 
         let tracker: Tracker = Rc::new(DevNullTracker);
         let mut engine = Engine::new(&tracker);
-        let clock = engine.default_clock();
-        let runtime = Platform::from_config(&engine, &clock, platform)?;
+        let runtime = Platform::from_config(&mut engine, platform)?;
         validate_generation_address_mappings(platform)?;
         let pes = platform
             .processing_elements
@@ -1757,6 +1756,11 @@ mod tests {
     fn generator_platform() -> PlatformConfig {
         from_str(
             r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: default
     devices: [hbm0]
@@ -1797,6 +1801,11 @@ connections:
     fn placement_platform(first: &str, second: &str, bytes: usize) -> PlatformConfig {
         let yaml = format!(
             r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 operation_classes:
   add: {{ operations: [add], arity: 2 }}
 memory_maps:

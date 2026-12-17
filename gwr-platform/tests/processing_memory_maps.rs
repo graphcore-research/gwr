@@ -72,8 +72,7 @@ fn run_tasks_and_check_traffic(
     repeats: usize,
 ) -> Platform {
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
-    let platform = Platform::from_string(&engine, &clock, source).unwrap();
+    let platform = Platform::from_string(&mut engine, source).unwrap();
     let dispatcher = task_dispatcher(task, None, repeats);
     let interface: Rc<dyn Dispatch> = dispatcher.clone();
     platform.attach_dispatcher(&interface);
@@ -140,10 +139,8 @@ fn run_sparse_read_then_unfetched_cache_line() -> Platform {
         .unwrap(),
     );
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
     let platform = Platform::from_string(
-        &engine,
-        &clock,
+        &mut engine,
         &platform_yaml_with_cache(
             &multi_device_platform_yaml(
                 0,
@@ -293,6 +290,11 @@ fn multi_device_platform_yaml(
 ) -> String {
     format!(
         r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
  - name: local
    devices: [m0, m1, out]
@@ -478,11 +480,9 @@ fn unmapped_cached_input_is_rejected_before_execution() {
 fn cache_rejects_physical_boundaries_not_aligned_to_whole_lines() {
     const HALF_LINE_BYTES: usize = CACHE_LINE_BYTES / 2;
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
     let second_base = INPUT_BASE_ADDRESS + HALF_LINE_BYTES as u64;
     let error = match Platform::from_string(
-        &engine,
-        &clock,
+        &mut engine,
         &platform_yaml_with_cache(
             &multi_device_platform_yaml(
                 0,

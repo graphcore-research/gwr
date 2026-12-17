@@ -6,9 +6,10 @@ use gwr_models::processing_element::compute::{
     CapabilityConfig, CapabilityKind, ComputeConfig, ExecutionUnitConfig, OperationClass,
 };
 pub(crate) use gwr_platform::types::{
-    AddressSpaceSection, CacheConfigSection, CacheSection, ConnectSection, FabricConfigSection,
-    FabricKind, FabricSection, MemoryConfigSection, MemoryKind, MemoryMapSection, MemorySection,
-    PlatformConfig, ProcessingElementConfigSection, ProcessingElementSection,
+    AddressSpaceSection, CacheConfigSection, CacheSection, ClockSection, ConnectSection,
+    FabricConfigSection, FabricKind, FabricSection, MemoryConfigSection, MemoryKind,
+    MemoryMapSection, MemorySection, PlatformConfig, ProcessingElementConfigSection,
+    ProcessingElementSection,
 };
 
 const BASIC_OPERATION_CLASSES: [&str; 3] = ["add", "mul", "compare"];
@@ -16,6 +17,11 @@ const BASIC_OPERATION_CLASSES: [&str; 3] = ["add", "mul", "compare"];
 pub(crate) fn platform() -> PlatformConfig {
     PlatformConfig {
         coherency_managers: None,
+        clocks: vec![ClockSection {
+            name: "default".to_string(),
+            frequency_mhz: 1000.0,
+        }],
+        default_clock: "default".to_string(),
         operation_classes: basic_classes(),
         memory_maps: Vec::new(),
         address_spaces: Vec::new(),
@@ -46,6 +52,7 @@ pub(crate) fn basic_classes() -> BTreeMap<String, OperationClass> {
 
 pub(crate) fn memory(name: &str, base_address: u64, capacity_bytes: u64) -> MemorySection {
     MemorySection {
+        clock: None,
         name: name.to_string(),
         kind: MemoryKind::HBM,
         base_address,
@@ -68,6 +75,7 @@ pub(crate) fn address_space(name: &str, memory_map: &str) -> AddressSpaceSection
 
 pub(crate) fn processing_element(name: &str, address_space: &str) -> ProcessingElementSection {
     ProcessingElementSection {
+        clock: None,
         name: name.to_string(),
         address_space: address_space.to_string(),
         config: ProcessingElementConfigSection {
@@ -109,6 +117,7 @@ pub(crate) fn basic_compute() -> ComputeConfig {
 pub(crate) fn cache(name: &str) -> CacheSection {
     CacheSection {
         coherency_managers: None,
+        clock: None,
         name: name.to_string(),
         config: CacheConfigSection {
             max_inflight_parents: None,
@@ -124,6 +133,7 @@ pub(crate) fn cache(name: &str) -> CacheSection {
 
 pub(crate) fn fabric(name: &str) -> FabricSection {
     FabricSection {
+        clock: None,
         name: name.to_string(),
         kind: FabricKind::Functional,
         columns: 1,

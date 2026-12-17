@@ -29,7 +29,7 @@ use gwr_track::entity::{Entity, GetEntity};
 
 use crate::connect::connect_ports;
 use crate::connection_id::fabric_port_endpoint_id;
-use crate::resolved::ResolvedFabric;
+use crate::resolved::{ResolvedCache, ResolvedFabric};
 use crate::types::{FabricKind, PlatformConfig};
 
 pub mod builder;
@@ -56,6 +56,7 @@ type NameToIdxMap = HashMap<String, usize>;
 /// execution ordering belong in `gwr-timetable`.
 pub struct Platform {
     entity: Rc<Entity>,
+    default_clock: Clock,
     processing_elements: ProcessingElements,
     pes_idx_by_id: NameToIdxMap,
     caches: Caches,
@@ -78,46 +79,47 @@ impl fmt::Debug for Platform {
 }
 
 impl Platform {
-    pub fn from_file(
-        engine: &Engine,
-        clock: &Clock,
-        platform_path: &Path,
-    ) -> Result<Self, SimError> {
+    pub fn from_file(engine: &mut Engine, platform_path: &Path) -> Result<Self, SimError> {
         let s = std::fs::read_to_string(platform_path)
             .map_err(|e| SimError(format!("Unable to read {}: {e}", platform_path.display())))?;
-        Platform::from_string(engine, clock, &s)
+        Platform::from_string(engine, &s)
     }
 
-    pub fn from_string(
-        engine: &Engine,
-        clock: &Clock,
-        platform_config: &str,
-    ) -> Result<Self, SimError> {
+    pub fn from_string(engine: &mut Engine, platform_config: &str) -> Result<Self, SimError> {
         let cfg: PlatformConfig = yaml_serde::from_str(platform_config)
             .map_err(|e| SimError(format!("yaml_serde::from_str failed: {e}")))?;
-        Platform::from_config(engine, clock, &cfg)
+        Platform::from_config(engine, &cfg)
     }
 
     /// Build a platform from an already parsed configuration.
     ///
-    /// Validates effective settings, references and routing before registering
-    /// runtime models and connecting their ports.
+    /// Validates clocks, effective settings, references and routing before
+    /// registering runtime models and connecting their ports.
     ///
     /// # Errors
     ///
     /// Returns an error if configuration validation or model construction
     /// fails.
-    pub fn from_config(
-        engine: &Engine,
-        clock: &Clock,
-        cfg: &PlatformConfig,
-    ) -> Result<Self, SimError> {
+    pub fn from_config(engine: &mut Engine, cfg: &PlatformConfig) -> Result<Self, SimError> {
         let resolved = cfg.resolve()?;
+        let clocks = resolved
+            .clock_frequencies
+            .iter()
+            .map(|&frequency| engine.clock_mhz(frequency))
+            .collect::<Vec<_>>();
         let top = engine.top();
         let memories = resolved
             .memories
             .into_iter()
-            .map(|memory| Memory::new_and_register(engine, clock, top, &memory.name, memory.config))
+            .map(|memory| {
+                Memory::new_and_register(
+                    engine,
+                    &clocks[memory.clock],
+                    top,
+                    &memory.name,
+                    memory.config,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let processing_elements = resolved
             .pes
@@ -125,7 +127,7 @@ impl Platform {
             .map(|pe| {
                 ProcessingElement::new_and_register(
                     engine,
-                    clock,
+                    &clocks[pe.clock],
                     top,
                     &pe.name,
                     &pe.address_space,
@@ -137,23 +139,19 @@ impl Platform {
         let caches = resolved
             .caches
             .into_iter()
-            .map(|cache| match cache.coherence {
-                Some(coherence) => Cache::new_coherent_and_register(
-                    engine,
-                    clock,
-                    top,
-                    &cache.name,
-                    cache.config,
-                    coherence,
-                ),
-                None => Cache::new_and_register(engine, clock, top, &cache.name, cache.config),
-            })
+            .map(|cache| register_cache(engine, &clocks[cache.clock], cache))
             .collect::<Result<Vec<_>, _>>()?;
         let managers = resolved
             .managers
             .into_iter()
-            .map(|(name, config)| {
-                CoherencyManager::new_and_register(engine, clock, top, &name, config)
+            .map(|manager| {
+                CoherencyManager::new_and_register(
+                    engine,
+                    &clocks[manager.clock],
+                    top,
+                    &manager.name,
+                    manager.config,
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         let coherency_managers = managers
@@ -163,7 +161,7 @@ impl Platform {
         let fabrics = resolved
             .fabrics
             .into_iter()
-            .map(|fabric| register_fabric(engine, clock, fabric))
+            .map(|fabric| register_fabric(engine, &clocks[fabric.clock], fabric))
             .collect::<Result<Vec<_>, _>>()?;
         let pes_idx_by_id = processing_elements
             .iter()
@@ -186,10 +184,10 @@ impl Platform {
             .map(|(index, fabric)| (fabric.entity().name.clone(), index))
             .collect();
 
-        let parent = engine.top();
-        let entity = Rc::new(Entity::new(parent, "platform"));
+        let entity = Rc::new(Entity::new(top, "platform"));
         let platform = Platform {
             entity,
+            default_clock: clocks[resolved.default_clock].clone(),
             processing_elements,
             pes_idx_by_id,
             caches,
@@ -202,8 +200,14 @@ impl Platform {
             device_names_by_id: resolved.device_names_by_id,
             reachable_memories: resolved.reachable_memories,
         };
-        connect_ports(engine, clock, &platform, &managers, &resolved.connections)?;
+        connect_ports(engine, &platform, &managers, &resolved.connections, &clocks)?;
         Ok(platform)
+    }
+
+    /// The configured default clock, already registered during construction.
+    #[must_use]
+    pub fn default_clock(&self) -> &Clock {
+        &self.default_clock
     }
 
     /// Mapped physical devices reachable from a PE through platform
@@ -471,6 +475,25 @@ impl Display for Platform {
         }
 
         Ok(())
+    }
+}
+
+fn register_cache(
+    engine: &Engine,
+    clock: &Clock,
+    cache: ResolvedCache,
+) -> Result<Rc<Cache<MemoryAccess>>, SimError> {
+    let top = engine.top();
+    match cache.coherence {
+        Some(coherence) => Cache::new_coherent_and_register(
+            engine,
+            clock,
+            top,
+            &cache.name,
+            cache.config,
+            coherence,
+        ),
+        None => Cache::new_and_register(engine, clock, top, &cache.name, cache.config),
     }
 }
 

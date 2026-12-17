@@ -551,6 +551,11 @@ edges:
 fn matrix_epilogue_platform(sram_bytes: usize) -> String {
     format!(
         r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm
     devices: [mem]
@@ -736,8 +741,7 @@ fn fanout_timetable(same_pe: bool) -> (Timetable, [usize; 3]) {
     let tracker = Rc::new(TestTracker::new(1000, Level::Trace));
     let tracking: Tracker = tracker;
     let mut engine = Engine::new(&tracking);
-    let clock = engine.default_clock();
-    let platform = Rc::new(Platform::from_string(&engine, &clock, &fanout_platform()).unwrap());
+    let platform = Rc::new(Platform::from_string(&mut engine, &fanout_platform()).unwrap());
     let graph = TimetableFile::from_string(&fanout_timetable_yaml(same_pe))
         .unwrap()
         .into_graph()
@@ -862,6 +866,11 @@ edges:
 
 fn chunked_matrix_platform() -> &'static str {
     r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm
     devices: [mem]
@@ -892,6 +901,11 @@ connections:
 
 fn window_max_platform() -> &'static str {
     r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm
     devices: [mem]
@@ -921,6 +935,11 @@ connections:
 }
 
 const INTRINSIC_DURATION_PLATFORM: &str = r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps: [{name: mm, devices: [mem]}]
 address_spaces:
   - {name: mm, memory_map: mm, access_bytes: 32}
@@ -1385,8 +1404,7 @@ fn intrinsic_serial_duration_accepts_a_faster_eligible_alternative() {
         "          fast:\n            capabilities: [{class: exp, input_dtypes: [[fp32]], ops_per_tick: 1}]\n          slow:",
     );
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
-    let platform = Rc::new(Platform::from_string(&engine, &clock, &platform_source).unwrap());
+    let platform = Rc::new(Platform::from_string(&mut engine, &platform_source).unwrap());
     let timetable = Timetable::new(
         engine.top(),
         nested_exp_timetable().into_graph().unwrap(),
@@ -1395,7 +1413,7 @@ fn intrinsic_serial_duration_accepts_a_faster_eligible_alternative() {
     .unwrap();
     let totals = timetable.workload_totals().unwrap();
     assert_eq!((totals.read_bytes, totals.written_bytes), (4, 4));
-    assert_eq!(clock.tick_now().tick(), 0);
+    assert_eq!(platform.default_clock().tick_now().tick(), 0);
 }
 
 #[test]
@@ -1403,7 +1421,6 @@ fn compute_completion_tick_overflow_is_an_error() {
     let tracker = Rc::new(TestTracker::new(1000, Level::Trace));
     let tracking: Tracker = tracker;
     let mut engine = Engine::new(&tracking);
-    let clock = engine.default_clock();
     // A single four-add tile has an exactly representable duration near 2^64.
     // Its input reads delay computation enough to overflow the completion tick.
     let compute_ticks = u64::MAX - 4095;
@@ -1418,7 +1435,7 @@ fn compute_completion_tick_overflow_is_an_error() {
             "capacity_bytes: 1MiB",
             "capacity_bytes: 1MiB, delay_ticks: 10000",
         );
-    let platform = Rc::new(Platform::from_string(&engine, &clock, &platform_yaml).unwrap());
+    let platform = Rc::new(Platform::from_string(&mut engine, &platform_yaml).unwrap());
     let timetable_yaml =
         include_str!("../examples/fused_add_mul.yaml").replace("shape: [8]", "shape: [4]");
     let graph = TimetableFile::from_string(&timetable_yaml)
@@ -1499,12 +1516,10 @@ fn ordinary_sparse_affine_reads_load_only_selected_elements() {
     ] {
         for use_call in [false, true] {
             let mut engine = Engine::default();
-            let clock = engine.default_clock();
             let platform_source = include_str!("../examples/compute_region_platform.yaml")
                 .replace("sram_bytes: 256", &format!("sram_bytes: {sram_bytes}"))
                 .replace("access_bytes: 32", "access_bytes: 1");
-            let platform =
-                Rc::new(Platform::from_string(&engine, &clock, &platform_source).unwrap());
+            let platform = Rc::new(Platform::from_string(&mut engine, &platform_source).unwrap());
             let expression = |index: &str| {
                 let read = format!(
                     r"read:
@@ -1592,7 +1607,6 @@ fn index_only_scalar_reduction_sizes_buffers_using_value_dtype() {
     for index_dtype in ["int8", "int64"] {
         for sram_bytes in [32, 40] {
             let mut engine = Engine::default();
-            let clock = engine.default_clock();
             let platform_source = include_str!("../examples/compute_region_platform.yaml")
                 .replace("sram_bytes: 256", &format!("sram_bytes: {sram_bytes}"))
                 .replace("class: add", "class: compare")
@@ -1601,8 +1615,7 @@ fn index_only_scalar_reduction_sizes_buffers_using_value_dtype() {
                     "class: mul, input_dtypes: [[fp32, fp32]]",
                     "class: mul, input_dtypes: [[fp32]]",
                 );
-            let platform =
-                Rc::new(Platform::from_string(&engine, &clock, &platform_source).unwrap());
+            let platform = Rc::new(Platform::from_string(&mut engine, &platform_source).unwrap());
             let source = format!(
                 r"
 nodes:
@@ -1681,9 +1694,13 @@ edges:
     let run = |sram_bytes: usize| {
         let (_test_tracker, tracker) = test_init!(1000);
         let mut engine = Engine::new(&tracker);
-        let clock = engine.default_clock();
         let platform_yaml = format!(
             r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: mm
     devices: [mem]
@@ -1711,7 +1728,7 @@ connections:
   - connect: [pe.pe0, mem.mem]
 "
         );
-        let platform = Rc::new(Platform::from_string(&engine, &clock, &platform_yaml).unwrap());
+        let platform = Rc::new(Platform::from_string(&mut engine, &platform_yaml).unwrap());
         let file = TimetableFile::from_string(source).unwrap();
         let timetable = Rc::new(Timetable::new(
             engine.top(),

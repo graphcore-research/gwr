@@ -35,13 +35,9 @@ fn main() -> Result<()> {
 
     let tracker: Rc<dyn Track> = setup_trackers(&args.tracker.trackers_config()).unwrap();
     let mut engine = Engine::new(&tracker);
-    let clock = engine.default_clock();
     let platform_path = args.platform.unwrap();
-    let platform = Rc::new(Platform::from_file(
-        &engine,
-        &clock,
-        Path::new(&platform_path),
-    )?);
+    let platform = Rc::new(Platform::from_file(&mut engine, Path::new(&platform_path))?);
+    let clock = platform.default_clock().clone();
 
     println!("Loaded platform:\n{platform}");
 

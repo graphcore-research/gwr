@@ -19,6 +19,8 @@ A platform file describes named resources and how they connect:
 
 | Field                 | Purpose                                                                |
 | --------------------- | ---------------------------------------------------------------------- |
+| `clocks`              | Named clock domains and frequencies in MHz.                            |
+| `default_clock`       | Name of the clock domain used by components with no explicit setting.  |
 | `memory_maps`         | Memories each PE can address.                                          |
 | `operation_classes`   | Groups of operations with the same number of inputs.                   |
 | `processing_elements` | PEs, their memory maps, SRAM, LSU settings, and execution units.       |
@@ -28,6 +30,10 @@ A platform file describes named resources and how they connect:
 | `fabrics`             | Optional interconnects between resources.                              |
 | `connections`         | Pairs of endpoints to connect.                                         |
 | `defaults`            | Optional place to define YAML anchors for PE and cache configurations. |
+
+Each platform declares a `default_clock` selected from `clocks`. A PE, cache,
+fabric, memory, or coherency manager can select another domain with its `clock`
+field. Each component's tick-based delays and rates use its selected clock.
 
 ## Coherent Caches
 
@@ -84,8 +90,12 @@ For example:
 # use gwr_platform::Platform;
 # fn main() {
 # let mut engine = Engine::default();
-# let clock = engine.default_clock();
-# let _ = Platform::from_string(&engine, &clock, "
+# let _ = Platform::from_string(&mut engine, "
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
   - name: pe_memory_map
     devices:
@@ -196,11 +206,9 @@ use gwr_platform::Platform;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = Engine::default();
-    let clock = engine.default_clock();
 
     let platform = Rc::new(Platform::from_file(
-        &engine,
-        &clock,
+        &mut engine,
         Path::new("gwr-platform/examples/simple_pe_cache_mem.yaml"),
     )?);
 

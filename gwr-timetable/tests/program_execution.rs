@@ -52,6 +52,11 @@ fn simulate_timetable_with_events(source: &str) -> (Rc<Platform>, Vec<String>) {
 fn compute_platform_yaml(sram_bytes: usize) -> String {
     format!(
         r"
+clocks:
+  - name: default
+    frequency_mhz: 1000
+default_clock: default
+
 memory_maps:
  - name: mm
    devices: [mem]
